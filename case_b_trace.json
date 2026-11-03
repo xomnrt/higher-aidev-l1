@@ -1,0 +1,29 @@
+[
+    {
+        "event": "action",
+        "tool": "check_service_status",
+        "args": {
+            "component": "export"
+        },
+        "id": "call-bcd0752f-5f25-48d2-aeac-16eddac3e296"
+    },
+    {
+        "event": "observation",
+        "tool": "check_service_status",
+        "content": "{\"component\": \"export\", \"status\": \"down\", \"detail\": \"Экспорт недоступен: инцидент.\"}"
+    },
+    {
+        "event": "action",
+        "tool": "search_tickets",
+        "args": {
+            "query": "экспорт отчётов недоступен",
+            "status": "open"
+        },
+        "id": "call-e626752b-ddeb-45e4-b857-c7353237697c"
+    },
+    {
+        "event": "observation",
+        "tool": "search_tickets",
+        "content": "{\"query\": \"экспорт отчётов недоступен\", \"status\": \"open\", \"results\": [{\"id\": \"TICK-1005\", \"title\": \"Экспорт отчёта падает по таймауту\", \"status\": \"open\", \"component\": \"export\", \"summary\": \"Массовые жалобы на экспорт за последний час.\", \"match_score\": 1}]}"
+    }
+]

@@ -47,7 +47,7 @@ def test_context_budget_still_works():
         'memory_retrieval',
         'tool_results',
     }
-    
+
     tight = ContextBudget(
         system_instructions=40,
         memory_retrieval=40,
@@ -163,6 +163,6 @@ def test_budget_report_format():
 def test_all_tools_registered():
     """Все 4 tools зарегистрированы в агенте."""
     from src.metrika_agent import ALL_TOOLS
-    
+
     tool_names = {t.name for t in ALL_TOOLS}
     assert tool_names == {'search_docs', 'search_tickets', 'check_service_status', 'create_ticket'}

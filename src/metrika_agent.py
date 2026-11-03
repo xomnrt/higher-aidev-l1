@@ -9,10 +9,10 @@ import os
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from langgraph.prebuilt import create_react_agent
@@ -20,16 +20,34 @@ from langgraph.prebuilt import create_react_agent
 load_dotenv()
 
 if __package__:
+    from .context_pipeline import COMPONENT_ORDER
     from .rag_pipeline import MetrikaRAG
 else:
     import sys
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.context_pipeline import COMPONENT_ORDER
     from src.rag_pipeline import MetrikaRAG
 
 DOCS_DIR = Path(os.getenv('METRIKA_DOCS_PATH', str(Path(__file__).resolve().parents[1] / 'data/docs')))
 
-TICKETS: list[dict[str, Any]] = [
+class Ticket(TypedDict):
+    id: str
+    title: str
+    status: str
+    component: str
+    summary: str
+
+class Config(TypedDict):
+    api_key: str
+    base_url: str
+    llm_model: str
+
+class Component(TypedDict):
+    status: str
+    detail: str
+
+TICKETS: list[Ticket] = [
     {
         'id': 'TICK-1001',
         'title': 'Нет данных в отчётах после установки счётчика',
@@ -67,7 +85,7 @@ TICKETS: list[dict[str, Any]] = [
     },
 ]
 
-COMPONENTS: dict[str, dict[str, str]] = {
+COMPONENTS: dict[str, Component] = {
     'collection': {'status': 'operational', 'detail': 'Сбор хитов штатно.'},
     'webvisor': {'status': 'degraded', 'detail': 'Пустые записи Вебвизора в части регионов.'},
     'goals': {'status': 'operational', 'detail': 'Цели в норме.'},
@@ -76,7 +94,7 @@ COMPONENTS: dict[str, dict[str, str]] = {
     'api': {'status': 'operational', 'detail': 'API в пределах SLO.'},
 }
 
-_CREATED: list[dict[str, Any]] = []
+_CREATED: list[Ticket] = []
 
 
 @lru_cache(maxsize=1)
@@ -225,22 +243,42 @@ create_ticket — используй только тогда, когда гот�
 """
 
 
-def build_llm() -> ChatOpenAI:
-    """Создает LLM client для агента."""
-    api_key = os.getenv('LLM_API_KEY', '')
-    base_url = os.getenv('LLM_BASE_URL', 'https://api.eliza.yandex.net/raw/openrouter/v1')
-    model = os.getenv('LLM_MODEL', 'openai/gpt-oss-20b')
+def create_config() -> Config:
+    LLM_API_KEY = os.getenv('LLM_API_KEY')
+    LLM_BASE_URL = os.getenv('LLM_BASE_URL')
+    LLM_MODEL = os.getenv('LLM_MODEL')
 
-    if not api_key or 'ваш_' in api_key:
-        raise RuntimeError('Задайте LLM_API_KEY')
+    for env in ('LLM_API_KEY', 'LLM_BASE_URL', 'LLM_MODEL'):
+        if not os.getenv(env):
+            raise RuntimeError(f'Проверьте переменную окружения {env}')
+
+    if 'ваш_' in LLM_API_KEY:
+        raise RuntimeError('Проверьте переменную окружения LLM_API_KEY')
+
+    return {
+        'api_key': LLM_API_KEY,
+        'base_url': LLM_BASE_URL,
+        'llm_model': LLM_MODEL
+    }
+
+def build_llm() -> ChatOpenAI:
+    config = create_config()
 
     return ChatOpenAI(
-        api_key=api_key,
-        base_url=base_url,
-        model=model,
+        api_key=config['api_key'],
+        base_url=config['base_url'],
+        model=config['llm_model'],
         temperature=0,
-        max_tokens=1500,
+        max_tokens=1500
     )
+
+
+def _agent_prompt(state: dict) -> list:
+    """Использует системный слот ctx либо стандартный промпт для run_agent(question)."""
+    messages = state['messages']
+    if messages and isinstance(messages[0], SystemMessage):
+        return messages
+    return [SystemMessage(content=SYSTEM_PROMPT), *messages]
 
 
 def build_agent(llm=None):
@@ -248,7 +286,7 @@ def build_agent(llm=None):
     return create_react_agent(
         model=llm if llm is not None else build_llm(),
         tools=ALL_TOOLS,
-        prompt=SYSTEM_PROMPT,
+        prompt=_agent_prompt,
     )
 
 
@@ -281,10 +319,25 @@ def extract_trace(messages) -> list[dict]:
 
     return trace
 
-def run_agent(question: str, agent=None) -> dict:
-    """Запускает ReAct-граф и возвращает ответ, сообщения и trace."""
+def run_agent(question: str, agent=None, *, context: dict[str, str] | None = None) -> dict:
+    """Запускает ReAct с готовым context или отдельным question.
+
+    При переданном context вопрос уже находится в conversation_history:
+    исходный question повторно в сообщения не добавляется.
+    """
     agent = agent if agent is not None else build_agent()
-    result = agent.invoke({"messages": [{"role": "user", "content": question}]})
+    if context is None:
+        input_messages = [{'role': 'user', 'content': question}]
+    else:
+        input_messages = [
+            {
+                'role': 'system' if key == 'system_instructions' else 'user',
+                'content': context[key],
+            }
+            for key in COMPONENT_ORDER
+            if key == 'system_instructions' or context[key]
+        ]
+    result = agent.invoke({'messages': input_messages})
     final_text = ''
     messages = result.get('messages') or []
     trace = extract_trace(messages)

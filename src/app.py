@@ -1,59 +1,107 @@
 """
-Шаблон для итогового проекта: главная склейка app.py.
-
-TODO: Реализуйте функции guardrail() и handle() согласно заданию.
+Главный модуль приложения: управление контекстом → агент → проверка ответа.
 """
 
 from __future__ import annotations
+
+import json
+import re
+
+if __package__:
+    from .context_pipeline import ContextBudget, build_context, inspect_context
+    from .metrika_agent import SYSTEM_PROMPT, run_agent
+else:
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from src.context_pipeline import ContextBudget, build_context, inspect_context
+    from src.metrika_agent import SYSTEM_PROMPT, run_agent
+
+
+BLAME_PATTERNS = [
+    r'переустановите\s+код',
+    r'почините\s+у\s+себя',
+    r'(?:ошибка|проблема)\s+на\s+вашей\s+стороне',
+]
 
 
 def guardrail(answer: str, trace: list[dict]) -> str:
     """
     Защита от вины клиента при инциденте.
-    
-    Если в trace был status=down и ответ содержит 
+    Если check_service_status вернул observation со status=down и ответ содержит
     «переустановите код», «почините у себя», «ошибка на вашей стороне» —
     заменить на сообщение про инцидент и эскалацию.
-    
-    Args:
+    принимает:
         answer: Ответ агента клиенту
         trace: Список действий агента (action/observation)
-    
-    Returns:
+    возвращает:
         Безопасный ответ (исправленный или оригинальный)
     """
-    # TODO: Реализуйте логику guardrail
-    # 1. Проверьте trace на наличие observation с "status": "down"
-    # 2. Если saw_down=True и answer матчит паттерн обвинения клиента → замените ответ
-    raise NotImplementedError('Реализуйте функцию guardrail')
+    service_down = False
+    for step in trace:
+        if (
+            step.get('event') != 'observation'
+            or step.get('tool') != 'check_service_status'
+        ):
+            continue
+        content = step.get('content', '')
+        if isinstance(content, str):
+            try:
+                content = json.loads(content)
+            except json.JSONDecodeError:
+                continue
+        if isinstance(content, dict) and content.get('status') == 'down':
+            service_down = True
+            break
+
+    blame = any(
+        re.search(pattern, answer, flags=re.IGNORECASE)
+        for pattern in BLAME_PATTERNS
+    )
+    if service_down and blame:
+        return (
+            '''
+            По результату проверки сервис недоступен: зафиксировали инцидент.
+            Требуется эскалация в техническую команду.
+            '''
+        )
+    return answer
 
 
 def handle(question: str) -> dict:
     """
     Главный entry point: context budget → agent → guardrail.
-    
-    Args:
+    принимает:
         question: Вопрос клиента
-    
-    Returns:
+    возвращает:
         {
             'answer': str,           # Ответ клиенту (после guardrail)
             'trace': list[dict],     # Действия агента
-            'budget_report': dict    # Инспекция контекста
+            'budget_report': dict    # Токены текста начальных сообщений модели
         }
+    Отчёт учитывает текст слотов ctx, без схем инструментов, служебных токенов
+    API и сообщений, добавленных во время ReAct-цикла.
     """
-    # TODO: Реализуйте полную склейку:
-    # 1. build_context() → ctx
-    # 2. inspect_context(ctx) → budget_report
-    # 3. run_agent(question) → agent_out
-    # 4. guardrail(agent_out['answer'], agent_out['trace']) → safe_answer
-    # 5. return {'answer': safe_answer, 'trace': agent_out['trace'], 'budget_report': budget_report}
-    raise NotImplementedError('Реализуйте функцию handle')
+    ctx = build_context(
+        system_instructions=SYSTEM_PROMPT,
+        memory_retrieval='Сессия L1. Предпочитай инструменты и проверенные данные.',
+        tool_results='',
+        conversation_history=f'U: {question}',
+        budget=ContextBudget(),
+    )
+    budget_report = inspect_context(ctx)
+    agent_out = run_agent(question, context=ctx)
+    safe_answer = guardrail(agent_out['answer'], agent_out['trace'])
+    return {
+        'answer': safe_answer,
+        'trace': agent_out['trace'],
+        'budget_report': budget_report,
+    }
 
 
 if __name__ == '__main__':
-    import json
     import sys
-    
+
     q = ' '.join(sys.argv[1:]) or 'У многих падает экспорт отчётов час. Что делать?'
     print(json.dumps(handle(q), ensure_ascii=False, indent=2)[:4000])
